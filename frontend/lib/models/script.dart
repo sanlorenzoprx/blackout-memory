@@ -7,7 +7,7 @@ class ScriptSection {
   final String? oneJob;
   final List<String> keyPhrases;
 
-  // Local ownership tracking (0.0 – 1.0)
+  /// Local ownership tracking (0.0 – 1.0). Durable version lives in D1 later.
   double ownership;
 
   ScriptSection({
@@ -30,6 +30,7 @@ class ScriptSection {
       purpose: json['purpose'] as String?,
       oneJob: json['oneJob'] as String?,
       keyPhrases: (json['keyPhrases'] as List<dynamic>?)?.cast<String>() ?? [],
+      ownership: (json['ownership'] as num?)?.toDouble() ?? 0.0,
     );
   }
 
@@ -47,15 +48,19 @@ class ScriptSection {
 
 class Script {
   final String id;
+  final String title;
   final String language;
   final String rawText;
   final List<ScriptSection> sections;
+  final DateTime? createdAt;
 
   Script({
     required this.id,
+    required this.title,
     required this.language,
     required this.rawText,
     required this.sections,
+    this.createdAt,
   });
 
   factory Script.fromJson(Map<String, dynamic> json) {
@@ -64,9 +69,11 @@ class Script {
         .toList();
     return Script(
       id: json['id'] as String,
+      title: json['title'] as String? ?? 'Untitled script',
       language: json['language'] as String? ?? 'en',
       rawText: json['rawText'] as String? ?? '',
       sections: sections,
+      createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'] as String) : null,
     );
   }
 }
