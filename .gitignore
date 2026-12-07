@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pub-cache/
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Build
+build/
+dist/
+.wrangler/
+.dart_tool/
+*.iml
+.idea/
+.vscode/
+*.log
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+dev.vars
+*.pem
+*.key
+
+# Flutter
+**/ios/Pods/
+**/ios/.symlinks/
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+**/macos/Flutter/ephemeral/
+**/linux/flutter/ephemeral/
+**/windows/flutter/ephemeral/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+*.swp
+*.swo
+*~
+
+# Coverage & test
+coverage/
+.test_coverage/
+
+# Local audio / temp
+*.wav
+*.mp3
+*.m4a
+tmp/
+temp/
