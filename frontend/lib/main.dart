@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 
 import 'services/api_service.dart';
 import 'screens/home_screen.dart';
-import 'screens/session_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -69,9 +68,6 @@ class BlackoutApp extends StatelessWidget {
           ),
         ),
         home: const HomeScreen(),
-        routes: {
-          '/session': (context) => const SessionScreen(script: null),
-        },
       ),
     );
   }
