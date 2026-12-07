@@ -2,33 +2,82 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 
+/**
+ * Blackout Memory – Production-oriented Worker
+ * Private user data is synthetic / placeholder until real auth + D1 are wired.
+ */
+
 type Bindings = {
   AI: Ai;
   ENVIRONMENT: string;
+  API_KEY?: string;
   // DB?: D1Database;
   // AUDIO?: R2Bucket;
 };
 
-const app = new Hono<{ Bindings: Bindings }>();
+type Variables = {
+  requestId: string;
+};
+
+const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+app.use("*", async (c, next) => {
+  const requestId = crypto.randomUUID().slice(0, 8);
+  c.set("requestId", requestId);
+  c.header("X-Request-Id", requestId);
+  await next();
+});
 
 app.use("*", cors({
-  origin: ["*"], // tighten in production
+  origin: (origin) => {
+    if (!origin) return "*";
+    if (
+      origin.startsWith("http://localhost") ||
+      origin.startsWith("http://127.0.0.1") ||
+      origin.endsWith(".workers.dev") ||
+      origin.endsWith(".pages.dev")
+    ) {
+      return origin;
+    }
+    return "https://blackout-memory.pages.dev";
+  },
   allowMethods: ["GET", "POST", "OPTIONS"],
-  allowHeaders: ["Content-Type", "Authorization"],
+  allowHeaders: ["Content-Type", "Authorization", "X-API-Key"],
+  maxAge: 86400,
 }));
 
-// Health
-app.get("/", (c) => c.json({
-  name: "blackout-memory",
-  version: "0.1.0",
-  status: "ok",
-  endpoints: ["/api/scripts", "/api/blackout", "/api/feedback", "/api/transcribe", "/api/model"],
-}));
+app.use("/api/*", async (c, next) => {
+  const required = c.env.API_KEY;
+  if (!required) return next();
+  const key = c.req.header("X-API-Key") || c.req.header("Authorization")?.replace("Bearer ", "");
+  if (key !== required) {
+    return c.json({ error: "Unauthorized", code: "AUTH_REQUIRED" }, 401);
+  }
+  return next();
+});
 
-// ---------- Script structuring ----------
+app.get("/", (c) =>
+  c.json({
+    name: "blackout-memory",
+    version: "0.2.0",
+    status: "ok",
+    environment: c.env.ENVIRONMENT || "unknown",
+    endpoints: [
+      "/api/scripts",
+      "/api/frame",
+      "/api/blackout",
+      "/api/feedback",
+      "/api/transcribe",
+      "/api/model",
+      "/api/progress",
+    ],
+  })
+);
+
 const ScriptSchema = z.object({
   text: z.string().min(20).max(20000),
   language: z.string().default("en"),
+  title: z.string().max(120).optional(),
 });
 
 app.post("/api/scripts", async (c) => {
@@ -38,16 +87,14 @@ app.post("/api/scripts", async (c) => {
     return c.json({ error: "Invalid input", details: parsed.error.flatten() }, 400);
   }
 
-  const { text, language } = parsed.data;
+  const { text, language, title } = parsed.data;
 
-  // Simple deterministic sectioning for MVP.
-  // Later: use AI to detect natural beats (intro, discovery, value, close, objection handling).
   const paragraphs = text
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
 
-  const sections = paragraphs.map((content, i) => ({
+  let sections = paragraphs.map((content, i) => ({
     id: `sec_${i + 1}`,
     index: i,
     title: `Section ${i + 1}`,
@@ -55,11 +102,10 @@ app.post("/api/scripts", async (c) => {
     purpose: null as string | null,
   }));
 
-  // If only one big block, split by sentences into reasonable chunks
   if (sections.length === 1 && sections[0].content.length > 400) {
     const sentences = sections[0].content.match(/[^.!?]+[.!?]+/g) || [sections[0].content];
     const chunkSize = Math.max(2, Math.ceil(sentences.length / 4));
-    const newSections = [];
+    const newSections: typeof sections = [];
     for (let i = 0; i < sentences.length; i += chunkSize) {
       const chunk = sentences.slice(i, i + chunkSize).join(" ").trim();
       if (chunk) {
@@ -72,23 +118,22 @@ app.post("/api/scripts", async (c) => {
         });
       }
     }
-    return c.json({
-      id: crypto.randomUUID(),
-      language,
-      sections: newSections,
-      rawText: text,
-    });
+    sections = newSections;
   }
 
+  const scriptId = crypto.randomUUID();
+
   return c.json({
-    id: crypto.randomUUID(),
+    id: scriptId,
+    title: title || "Untitled script",
     language,
     sections,
     rawText: text,
+    createdAt: new Date().toISOString(),
+    ownership: Object.fromEntries(sections.map((s) => [s.id, 0])),
   });
 });
 
-// ---------- Frame a section (purpose + one job) ----------
 app.post("/api/frame", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body?.content) return c.json({ error: "content required" }, 400);
@@ -101,34 +146,44 @@ app.post("/api/frame", async (c) => {
       messages: [
         {
           role: "system",
-          content: `You are a ruthless sales / performance coach. 
-Given a script section, respond with ONLY valid JSON:
+          content: `You are a ruthless sales and performance coach.
+Given a script section, respond with ONLY valid JSON (no markdown):
 {
-  "purpose": "one short sentence describing the job this section must do for the other human",
+  "purpose": "one short sentence: the job this section must do for the other human",
   "oneJob": "the single most important outcome this section must produce",
-  "keyPhrases": ["2-4 critical phrases the speaker must own"]
+  "keyPhrases": ["2-4 critical phrases the speaker must own cold"]
 }
-No markdown, no extra text. Language of the response: ${language}.`,
+Language of the response: ${language}.`,
         },
         { role: "user", content },
       ],
-      max_tokens: 300,
+      max_tokens: 280,
     });
 
     const raw = (result as any).response || JSON.stringify(result);
     const match = raw.match(/\{[\s\S]*\}/);
     if (match) {
-      const parsed = JSON.parse(match[0]);
-      return c.json(parsed);
+      try {
+        return c.json(JSON.parse(match[0]));
+      } catch {
+        // fall through
+      }
     }
-    return c.json({ purpose: "Deliver this section cleanly", oneJob: "Own the intention", keyPhrases: [] });
+    return c.json({
+      purpose: "Deliver this section cleanly and with intention",
+      oneJob: "Own the intention, not just the words",
+      keyPhrases: [],
+    });
   } catch (err) {
     console.error("frame error", err);
-    return c.json({ purpose: "Deliver this section cleanly", oneJob: "Own the intention", keyPhrases: [] });
+    return c.json({
+      purpose: "Deliver this section cleanly and with intention",
+      oneJob: "Own the intention, not just the words",
+      keyPhrases: [],
+    });
   }
 });
 
-// ---------- Blackout progressive hiding ----------
 const BlackoutSchema = z.object({
   text: z.string().min(1),
   level: z.number().min(0).max(1).default(0.3),
@@ -147,7 +202,7 @@ app.post("/api/blackout", async (c) => {
   const result = words.map((token) => {
     if (/^\s+$/.test(token) || token.length <= 2) return token;
     if (rng() < level) {
-      return "█".repeat(Math.min(token.length, 8));
+      return "█".repeat(Math.min(token.length, 10));
     }
     return token;
   });
@@ -156,22 +211,24 @@ app.post("/api/blackout", async (c) => {
     original: text,
     blackedOut: result.join(""),
     level,
-    visibleRatio: 1 - level,
+    visibleRatio: Math.round((1 - level) * 100) / 100,
   });
 });
 
-// ---------- Single-note feedback ----------
 const FeedbackSchema = z.object({
   original: z.string().min(1),
   transcript: z.string().min(1),
   previousNote: z.string().optional(),
   language: z.string().default("en"),
+  sectionId: z.string().optional(),
 });
 
 app.post("/api/feedback", async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = FeedbackSchema.safeParse(body);
-  if (!parsed.success) return c.json({ error: "Invalid input", details: parsed.error.flatten() }, 400);
+  if (!parsed.success) {
+    return c.json({ error: "Invalid input", details: parsed.error.flatten() }, 400);
+  }
 
   const { original, transcript, previousNote, language } = parsed.data;
 
@@ -179,9 +236,9 @@ app.post("/api/feedback", async (c) => {
 Your only job is to give EXACTLY ONE correction.
 Rules:
 - One note only. Never list multiple issues.
-- Prefer the highest-leverage problem (energy collapse, reading tone, missing intention, wrong pace, filler, etc.).
-- Be concrete and actionable in one or two sentences.
-- If the delivery is already strong, say so and pick the next micro-improvement.
+- Prefer the highest-leverage problem (energy collapse, reading tone, missing intention, wrong pace, filler words, lost eye-contact energy).
+- Be concrete and actionable in one or two short sentences.
+- If the delivery is already strong, acknowledge briefly and pick the next micro-improvement.
 - Never praise more than one short clause.
 - Respond in ${language}.
 - Output ONLY the note text. No JSON, no markdown, no "Note:" prefix.`;
@@ -200,65 +257,126 @@ ${previousNote ? `PREVIOUS NOTE GIVEN: ${previousNote}\n(Do not repeat the same 
         { role: "system", content: system },
         { role: "user", content: user },
       ],
-      max_tokens: 120,
-      temperature: 0.4,
+      max_tokens: 130,
+      temperature: 0.35,
     });
 
-    const note = ((result as any).response || "").trim() || "Keep the same energy through the whole section.";
-    return c.json({ note, model: "llama-3.1-8b" });
+    const note =
+      ((result as any).response || "").trim() ||
+      "Keep the same energy through the whole section.";
+
+    return c.json({
+      note,
+      model: "llama-3.1-8b",
+      ownershipDelta: 0.12,
+    });
   } catch (err) {
     console.error("feedback error", err);
-    return c.json({ note: "Focus on delivering the intention, not just the words.", model: "fallback" });
+    return c.json({
+      note: "Focus on delivering the intention, not just the words.",
+      model: "fallback",
+      ownershipDelta: 0.05,
+    });
   }
 });
 
-// ---------- Transcribe (Workers AI Whisper) ----------
 app.post("/api/transcribe", async (c) => {
   const contentType = c.req.header("content-type") || "";
   let audioBuffer: ArrayBuffer | null = null;
 
-  if (contentType.includes("multipart/form-data")) {
-    const form = await c.req.formData();
-    const file = form.get("audio") as File | null;
-    if (!file) return c.json({ error: "audio file required" }, 400);
-    audioBuffer = await file.arrayBuffer();
-  } else {
-    const body = await c.req.json().catch(() => null);
-    if (!body?.audioBase64) return c.json({ error: "audioBase64 or multipart audio required" }, 400);
-    const b64 = body.audioBase64.replace(/^data:audio\/\w+;base64,/, "");
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    audioBuffer = bytes.buffer;
-  }
-
   try {
+    if (contentType.includes("multipart/form-data")) {
+      const form = await c.req.formData();
+      const file = form.get("audio") as File | null;
+      if (!file) return c.json({ error: "audio file required" }, 400);
+      audioBuffer = await file.arrayBuffer();
+    } else {
+      const body = await c.req.json().catch(() => null);
+      if (!body?.audioBase64) {
+        return c.json({ error: "audioBase64 or multipart audio required" }, 400);
+      }
+      const b64 = String(body.audioBase64).replace(/^data:audio\/\w+;base64,/, "");
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      audioBuffer = bytes.buffer;
+    }
+
+    if (audioBuffer.byteLength > 25 * 1024 * 1024) {
+      return c.json({ error: "Audio too large (max 25 MB)" }, 413);
+    }
+
     const result = await c.env.AI.run("@cf/openai/whisper", {
       audio: [...new Uint8Array(audioBuffer)],
     });
+
     return c.json({
       text: (result as any).text || "",
       language: (result as any).language || "en",
+      durationSeconds: null,
+      confidence: null,
     });
   } catch (err) {
     console.error("transcribe error", err);
-    return c.json({ error: "Transcription failed", detail: String(err) }, 500);
+    return c.json(
+      { error: "Transcription failed", detail: String(err) },
+      500
+    );
   }
 });
 
-// ---------- Model delivery (TTS placeholder) ----------
 app.post("/api/model", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body?.text) return c.json({ error: "text required" }, 400);
 
   return c.json({
     text: body.text,
-    note: "Wire Workers AI TTS or external provider here. Client can use system TTS for MVP.",
+    note: "Client should use system TTS or a future Workers AI TTS binding for the Model step.",
     language: body.language || "en",
+    audioUrl: null,
   });
 });
 
-// Simple seeded RNG for reproducible blackouts
+const syntheticProgress = new Map<string, any>();
+
+app.post("/api/progress", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body?.scriptId) return c.json({ error: "scriptId required" }, 400);
+
+  const record = {
+    scriptId: body.scriptId,
+    sectionId: body.sectionId || null,
+    ownership: body.ownership ?? 0,
+    lastNote: body.lastNote || null,
+    updatedAt: new Date().toISOString(),
+    userId: body.userId || "synthetic-user-001",
+  };
+
+  syntheticProgress.set(`${record.userId}:${record.scriptId}`, record);
+
+  return c.json({
+    ok: true,
+    stored: record,
+    note: "Synthetic in-memory progress. Wire D1 for durability.",
+  });
+});
+
+app.get("/api/progress/:scriptId", async (c) => {
+  const scriptId = c.req.param("scriptId");
+  const userId = c.req.query("userId") || "synthetic-user-001";
+  const key = `${userId}:${scriptId}`;
+  const record = syntheticProgress.get(key);
+
+  if (!record) {
+    return c.json({
+      scriptId,
+      ownership: {},
+      note: "No progress yet (synthetic store).",
+    });
+  }
+  return c.json(record);
+});
+
 function mulberry32(a: number) {
   return function () {
     let t = (a += 0x6d2b79f5);
