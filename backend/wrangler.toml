@@ -3,24 +3,25 @@ main = "src/index.ts"
 compatibility_date = "2024-11-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Uncomment and configure when you have a real D1 database
+# ---------- Production bindings (uncomment + fill when ready) ----------
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "blackout-memory"
-# database_id = "your-d1-id"
+# database_id = "YOUR_D1_ID"
 
-# Uncomment for R2 audio storage
 # [[r2_buckets]]
 # binding = "AUDIO"
 # bucket_name = "blackout-memory-audio"
 
-# Workers AI binding (enabled by default on most accounts)
 [ai]
 binding = "AI"
 
 [vars]
 ENVIRONMENT = "development"
 
-# For local secrets: create backend/dev.vars with
-# OPENAI_API_KEY=sk-...
-# or rely on Workers AI only
+# Optional early auth. Set via `wrangler secret put API_KEY` or dev.vars
+# API_KEY = ""
+
+# Local secrets file (gitignored): backend/dev.vars
+# Example:
+# API_KEY=dev-secret-change-me
